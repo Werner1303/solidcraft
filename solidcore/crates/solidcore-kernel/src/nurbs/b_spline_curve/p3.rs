@@ -337,6 +337,54 @@ fn bounded_radius_tol(size_xyz: f64, size_t: f64) -> f64 {
     (size_xyz / size_t.max(1.0)) / BOUNDED_CURVE_TOL_DIVISOR
 }
 
+/// The pieces [`refined_size`] cuts each span of a curve into.
+const SIZE_PIECES: u32 = 8;
+
+/// Not upstream (#29630): the diagonal of the box of `curve` over `domain`, taken from its
+/// control polygon once each span is cut into [`SIZE_PIECES`] pieces by knot insertion.
+/// The polygon of a span with few control points stands well off its curve (a quartic
+/// tip's middle point twice as far out as the tip, by a third of the curve's length), and
+/// each cut polygon lies inside the hull of the one it refines while still holding the
+/// curve, so this size is at most the control polygon's and at least the curve's own.
+/// `None` where a rational curve has a weight that is not positive (no hull holds the
+/// curve) or the curve cannot be refined or boxed.
+///
+/// # Errors
+///
+/// [`SolidError::Unported`] and cancellation.
+fn refined_size(curve: &BSplineCurve, domain: &Extent1d) -> Result<Option<f64>> {
+    let Some(nurb) = curve.nurb.as_ref() else {
+        return Ok(None);
+    };
+    if nurb.is_rational() && nurb.cpts().iter().any(|p| !(p.w > 0.0)) {
+        return Ok(None);
+    }
+    let Some((values, _)) = ignored(curve.knots(Some(domain)))? else {
+        return Ok(None);
+    };
+    let mut cuts = Vec::new();
+    for w in values.windows(2) {
+        if w[1] > w[0] {
+            for j in 1..SIZE_PIECES {
+                cuts.push(w[0] + (w[1] - w[0]) * f64::from(j) / f64::from(SIZE_PIECES));
+            }
+        }
+    }
+    let mut refined = curve.clone();
+    if ignored(refined.insert_knots(&cuts))?.is_none() {
+        return Ok(None);
+    }
+    let request = BoundingBoxRequest {
+        normal: true,
+        pseudo: false,
+        polar: false,
+    };
+    Ok(ignored(refined.calculate_bounding_box(domain, request))?
+        .and_then(|b| b.normal)
+        .map(|b| b.size().length())
+        .filter(|size| size.is_finite()))
+}
+
 /// Where [`BSplineCurve::split_sharp_ends`] finds a radius below its splitting threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SmallRadius {
@@ -3070,7 +3118,21 @@ impl BSplineCurve {
             }
             let first_radius = first.map_or(BIG_DOUBLE, |s| s.solution_value);
             let min_radius = first_radius;
-            if min_radius < radius_tol {
+            // Not upstream (#29630): the size above is the control polygon's box, which can
+            // stand a third of a curve's length off it (a quartic's tip). A curve with a
+            // radius below that size's tolerance is held again to the size of its refined
+            // polygon ([`refined_size`], at most the polygon's, at least the curve's), and
+            // passes when no solution of the search is below the tolerance of that size.
+            let held_to_its_size = min_radius < radius_tol
+                && bounded
+                && match refined_size(copy_curve, &domain)? {
+                    Some(size) => {
+                        let tol = bounded_radius_tol(size, size_t);
+                        solutions.iter().all(|s| s.solution_value >= tol)
+                    }
+                    None => false,
+                };
+            if min_radius < radius_tol && !held_to_its_size {
                 let min_radius_param = match first {
                     Some(s) => s.param(0)?,
                     None => 0.0,
@@ -3455,6 +3517,52 @@ mod tests {
                 assert_eq!(list.len(), 1, "{list:?}");
             }
             assert!(!c.assert_valid(&k, None, true, ObjectKey(42)).unwrap());
+        }
+    }
+
+    /// #29630: the parabola `(w (t - 1/2), (2t - 1)^2)` over [0, 1] as one quartic span (the
+    /// quadratic raised twice): control points `(-w/2, 1) (-w/4, 0) (0, -1/3) (w/4, 0) (w/2, 1)`.
+    /// The curve spans `w` by 1 and its control polygon `w` by 4/3, the shape of the conic tip a
+    /// cylinder leaves on a face it grazes. At the tip `|C'| = w` and `|C''| = 8`, so its least
+    /// radius is `w^2 / 8`. With `w^2 = 8.0e-4` that radius, 1.0e-4, is below a ten-thousandth of
+    /// the curve's own size (1.0004), and the curve is reported. With `w^2 = 9.6e-4` it is 1.2e-4:
+    /// above the curve's size over 10000 (1.0005e-4), below the polygon's (1.3337e-4). That curve
+    /// is no sharper for being written with a polygon standing off it, so it passes.
+    #[test]
+    fn a_tip_is_held_to_the_size_of_its_curve_not_of_its_control_polygon() {
+        let k = Kernel::default();
+        for (w2, reported) in [(8.0e-4_f64, true), (9.6e-4, false)] {
+            let w = w2.sqrt();
+            for (dim, test_index) in [(2, 13), (3, 14)] {
+                let mut c = curve(
+                    4,
+                    &[
+                        [-w / 2.0, 1.0, 0.0],
+                        [-w / 4.0, 0.0, 0.0],
+                        [0.0, -1.0 / 3.0, 0.0],
+                        [w / 4.0, 0.0, 0.0],
+                        [w / 2.0, 1.0, 0.0],
+                    ],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                );
+                c.dim = dim;
+                let (speed, radius) = speed_and_radius(&c, 0.5);
+                assert!(
+                    (speed - w).abs() < 1e-12 && (radius - w2 / 8.0).abs() < 1e-12 * w2,
+                    "{speed} {radius}"
+                );
+                let mut list = AssertArray::new();
+                let ok = c
+                    .assert_valid(&k, Some(&mut list), true, ObjectKey(7))
+                    .unwrap();
+                let tests: Vec<u64> = list.reports().iter().map(|r| r.test_index).collect();
+                assert_eq!(ok, !reported, "w^2 {w2}, dim {dim}: {list:?}");
+                assert_eq!(
+                    tests,
+                    if reported { vec![test_index] } else { vec![] },
+                    "w^2 {w2}, dim {dim}"
+                );
+            }
         }
     }
 

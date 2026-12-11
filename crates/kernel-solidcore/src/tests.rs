@@ -3656,6 +3656,36 @@ fn loft_wall_over_a_spline_takes_a_slanted_cut_however_the_spline_is_divided() {
     }
 }
 
+/// #29630: a cylinder cut grazing a face of a prism by 0.0001 mm is made. The prism is a triangle
+/// extruded 100 mm symmetric; its bottom side runs from y = -7.5499 to y = -7.5501, so a Ø15.1
+/// cylinder along X through (-16, 0, 25) dips 0.0001 mm through that face at its corner and leaves
+/// it 2.393 mm along, a slit whose end is the tip of the plane's ellipse through the cylinder,
+/// radius R sin(a) = 7.55 * 0.0002 / 4.7862 = 3.155e-4. Its trim was held to the box of its
+/// control polygon (3.19 mm), not of the curve (2.39 mm), and refused ("Bad CurveCusp"). The
+/// controls Ø15.09 (misses the face) and Ø15.11 (cuts through it) were made already. Each leaves
+/// the prism less the cylinder's part in it: the integral over the triangle (x <= 6.5) of the
+/// chord 2 sqrt(R^2 - y^2), by composite Simpson in closed-form y (100000 and 400000 steps agree
+/// to 1e-9 mm³).
+#[test]
+fn a_cylinder_cut_grazing_a_prism_face_is_made() {
+    let triangle =
+        Region2 { outer: Loop2::polygon(&[Vec2::new(8.2373, -3.7476), Vec2::new(-2.3934, -7.5499), Vec2::new(2.3928, -7.5501)]), holes: vec![] };
+    let prism = extrude(&Plane::XY, std::slice::from_ref(&triangle), -50.0, 50.0).unwrap().pop().unwrap();
+    // The triangle's area (shoelace) is 9.1003472 mm², the prism 910.03472 mm³.
+    assert!(rel(measure(&prism).unwrap().volume, 910.03472) < 1e-9);
+    for (diameter, left) in [(15.09, 846.305_986_729), (15.1, 846.063_239_004), (15.11, 845.828_677_825)] {
+        let tool = cylinder(Vec3::new(-16.0, 0.0, 25.0), Vec3::X, diameter / 2.0, 22.5).unwrap();
+        for mode in [Validation::EachStep, Validation::EachFeature] {
+            let (cut, _) = validating(mode, || boolean(&prism, &tool, BoolOp::Cut));
+            let cut = cut.unwrap_or_else(|e| panic!("Ø{diameter} {mode:?}: {e}")).unwrap();
+            // Under each feature the check is left for the body kept.
+            crate::validation::check_kept(&cut).unwrap_or_else(|e| panic!("Ø{diameter} {mode:?}: {e}"));
+            let volume = measure(&cut).unwrap().volume;
+            assert!(rel(volume, left) < 1e-9, "Ø{diameter} {mode:?}: {volume} mm³, want {left}");
+        }
+    }
+}
+
 /// Three sections, the first hood profile, the second, then the first again ([`HOOD_A`]): the
 /// middle one gains the vertex only the outer ones have, and that vertex pairs with theirs, so all
 /// three get the same 19 vertices and the outer two are cut alike.
