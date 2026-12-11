@@ -10963,3 +10963,87 @@ fn nurbs_arc_seam_self_loop_inside_absorbed_ball_booleans_validly() {
         assert!(near(vs_ba, vb - vi), "dy={dy:e}: sub B-A conservation");
     }
 }
+
+/// #30534: a 200 × 250 × 30 block loses a wedge, a ruled loft between two triangles whose
+/// sloping side is twisted (its low corner climbs from z = -10 to z = 10), then a prism along
+/// X whose sloping bottom crosses that twisted face and meets it at the wedge's top corner
+/// line (y = -31.25, z = 15). Every section of a ruled loft at a given x is a straight-sided
+/// polygon, so the volume is a sum of triangle areas integrated over x: the wedge takes
+/// 46.875 · 87.5 · 115/9 inside the block, the prism 112.5 · 468.75 where the wedge is
+/// gone and 46.875 · 70.3125 over x in [-40.625, -12.5]. The result must also pass the check
+/// (it had two edge curves with coincident inner control points, "Bad Repeated CPts").
+#[test]
+fn a_prism_cut_across_a_twisted_ruled_face_leaves_a_valid_body() {
+    all_fixes();
+    let section = |x: f64, yz: &[[f64; 2]]| -> Vec<Curve> {
+        let n = yz.len();
+        (0..n)
+            .map(|i| Curve::Line {
+                start: [x, yz[i][0], yz[i][1]],
+                end: [x, yz[(i + 1) % n][0], yz[(i + 1) % n][1]],
+            })
+            .collect()
+    };
+    let ruled = |a: &[[f64; 2]], b: &[[f64; 2]], x0: f64, x1: f64| {
+        solidcore_ops::sweep::loft(&[section(x0, a), section(x1, b)], 1, true).unwrap()
+    };
+    let block = make_box([-100.0, -125.0, -15.0], [200.0, 250.0, 30.0]).unwrap();
+    let wedge = ruled(
+        &[[-125.0, 15.0], [-125.0, -10.0], [-31.25, 15.0]],
+        &[[-125.0, 15.0], [-125.0, 10.0], [-31.25, 15.0]],
+        -125.0,
+        -12.5,
+    );
+    let cut = boolean(block, wedge, BooleanOp::Subtract).unwrap().unwrap();
+    let wedge_removed = 46.875 * 87.5 * 115.0 / 9.0;
+    assert!(
+        near(volume(&cut), 1_500_000.0 - wedge_removed),
+        "{}",
+        volume(&cut)
+    );
+    let ramp_section = [
+        [-125.0, 30.0],
+        [-125.0, 5.0],
+        [-31.25, 15.0],
+        [-31.25, 30.0],
+    ];
+    let ramp = || ruled(&ramp_section, &ramp_section, -250.0, 250.0);
+    let result = boolean(cut.copy().unwrap(), ramp(), BooleanOp::Subtract)
+        .unwrap()
+        .unwrap();
+    let expected = 1_500_000.0 - wedge_removed - 112.5 * 468.75 - 46.875 * 70.3125;
+    assert!(
+        near(volume(&result), expected),
+        "{} vs {expected}",
+        volume(&result)
+    );
+    assert_eq!(result.solid_count().unwrap(), 1);
+    let report = result.check(CheckLevel::All).unwrap();
+    assert!(report.is_valid(), "{}", report.text);
+    // The issue's second case: the same wedge mirrored in x = 0 is cut first, so the prism
+    // removes its full strip only for x in [-12.5, 12.5] and the partial one on both sides.
+    let mirrored = ruled(
+        &[[-125.0, 15.0], [-125.0, -10.0], [-31.25, 15.0]],
+        &[[-125.0, 15.0], [-125.0, 10.0], [-31.25, 15.0]],
+        125.0,
+        12.5,
+    );
+    let both = boolean(cut, mirrored, BooleanOp::Subtract)
+        .unwrap()
+        .unwrap();
+    assert!(
+        near(volume(&both), 1_500_000.0 - 2.0 * wedge_removed),
+        "{}",
+        volume(&both)
+    );
+    let result = boolean(both, ramp(), BooleanOp::Subtract).unwrap().unwrap();
+    let expected = 1_500_000.0 - 2.0 * wedge_removed - 25.0 * 468.75 - 2.0 * 46.875 * 70.3125;
+    assert!(
+        near(volume(&result), expected),
+        "{} vs {expected}",
+        volume(&result)
+    );
+    assert_eq!(result.solid_count().unwrap(), 1);
+    let report = result.check(CheckLevel::All).unwrap();
+    assert!(report.is_valid(), "{}", report.text);
+}

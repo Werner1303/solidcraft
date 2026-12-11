@@ -1208,7 +1208,11 @@ impl SurfaceIntersector<'_> {
     /// and spans far shorter than the tolerance between them fold (a hole touching the floor of
     /// a swept groove: the B-spline check refused their coincident control points and tiny radius
     /// of curvature). A crossing or tangent point's tangent is the surfaces' own, and the short
-    /// spans it ends are the trace's: they stay, exactly as traced.
+    /// spans it ends are the trace's: they stay, exactly as traced, unless they lie within the
+    /// check's pole tolerance of the end (`ZONE_TOL_3D / 10`, check test #15): a run of one or
+    /// more points of any kind that close to the end goes the same way (#30534: a trace that
+    /// slows down toward a point where the surfaces touch ends in spans of `1e-7` the check
+    /// reads as coincident control points).
     ///
     /// A run whose span's accuracy can't be evaluated (a zero tangent at a trace end, at a
     /// tangency: the tangent turn is undefined) stays, as it does on the uncollapsed path.
@@ -1222,15 +1226,22 @@ impl SurfaceIntersector<'_> {
         pnts: Vec<TsectPnt>,
     ) -> Result<(Vec<TsectPnt>, f64, f64, usize)> {
         let tol = self.this_approx_tol_3d;
+        // check test #15's tolerance: spans within it of one point are poles
+        let pole_tol = crate::geom::tol::ZONE_TOL_3D / 10.0;
         let (mut deviation, mut angle) = (0.0_f64, 0.0_f64);
         let n = pnts.len();
         if n < 4 {
             return Ok((pnts, deviation, angle, 0));
         }
         let singular = |p: &TsectPnt| p.point_type == IntersectionPointType::Singularity;
-        // `b` joins the run of the end `a`: both singular, `b` within the tolerance of `a`
+        // (a corner's two points are one point on purpose, #18488: they stay)
+        let pole = |a: &TsectPnt, b: &TsectPnt| {
+            !a.corner && !b.corner && a.crv_pos().closer_than(pole_tol, b.crv_pos())
+        };
+        // `b` joins the run of the end `a`: both singular, `b` within the tolerance of `a`, or
+        // `b` within the pole tolerance of `a`
         let near = |a: &TsectPnt, b: &TsectPnt| {
-            singular(a) && singular(b) && a.crv_pos().closer_than(tol, b.crv_pos())
+            (singular(a) && singular(b) && a.crv_pos().closer_than(tol, b.crv_pos())) || pole(a, b)
         };
         // The start: pnts[1..=j] within the tolerance of pnts[0], replaced by pnts[0] -> pnts[j+1].
         let mut start = 0;
@@ -1249,14 +1260,23 @@ impl SurfaceIntersector<'_> {
         // `start` and `end` are the first and last points the runs leave out. The ends stay.
         let mut keep_from = 0;
         let mut keep_to = n - 1;
-        if start >= 2 && start + 1 < n {
+        // a run of two points or more, or one point within the pole tolerance of the end
+        let start_run = match (pnts.first(), pnts.get(1)) {
+            (Some(a), Some(b)) => start >= 2 || (start == 1 && pole(a, b)),
+            _ => false,
+        };
+        let end_run = match (pnts.last(), n.checked_sub(2).and_then(|i| pnts.get(i))) {
+            (Some(a), Some(b)) => n - 1 - end >= 2 || (n - 1 - end == 1 && pole(a, b)),
+            _ => false,
+        };
+        if start_run && start + 1 < n {
             if let (Some(a), Some(b)) = (pnts.first(), pnts.get(start + 1)) {
                 if self.run_span_keeps_accuracy(k, a, b)? {
                     keep_from = start;
                 }
             }
         }
-        if n - 1 - end >= 2 && end > keep_from + 1 {
+        if end_run && end > keep_from + 1 {
             if let (Some(a), Some(b)) = (pnts.get(end - 1), pnts.last()) {
                 if self.run_span_keeps_accuracy(k, a, b)? {
                     keep_to = end;

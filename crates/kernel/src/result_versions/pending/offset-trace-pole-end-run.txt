@@ -1,0 +1,1 @@
+offset: a surface-surface trace drops the points within the check's pole tolerance of its end, which made spans of coincident control points (#30534)
