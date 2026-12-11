@@ -4120,6 +4120,12 @@ fn corner(
             if three.iter().any(|x| matches!(x, Exact::Torus(_))) {
                 return Err(refuse());
             }
+            // three surfaces that all stay meet at the vertex as it stands: they add
+            // nothing (#29698: two kept sides whose edge runs within the tolerance of
+            // a kept cylinder, parallel to its axis, meet it along the whole edge)
+            if !(is_moved(at.own) || is_moved(Some(*fc)) || is_moved(Some(*fd))) {
+                continue;
+            }
             let planes: Vec<Tangent> = three
                 .iter()
                 .filter_map(|x| match x {
