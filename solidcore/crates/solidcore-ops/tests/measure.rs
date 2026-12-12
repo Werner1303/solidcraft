@@ -2029,3 +2029,64 @@ fn face_internal_points_lie_inside_each_face_and_honour_cancel() {
     }
     assert_eq!(plate_faces.len(), 7);
 }
+
+/// #30901: the closest points of a cylinder's rim circle of radius `r` about the z axis and a
+/// square planar sheet in the plane x = -r - 1, centred on (-r - 1, 0, 0), with sides of
+/// `2 * half`. The circle's point (-r, 0, 0) lies 1 mm in front of the sheet's middle, so the
+/// distance is 1 for every `r` and `half`.
+fn rim_to_sheet(r: f64, half: f64) -> (f64, [f64; 3], [f64; 3]) {
+    let cylinder = make_cylinder([0.0, 0.0, 0.0], r, 1_000.0).unwrap();
+    let (record, order) = cylinder.to_record().unwrap();
+    let rim = record
+        .edges
+        .iter()
+        .position(|e| matches!(e.curve, Curve::Circle { .. }))
+        .unwrap();
+    let rim_curve = cylinder.edge_curve(&order, rim).unwrap();
+    let x = -r - 1.0;
+    let corners = [
+        [x, -half, -half],
+        [x, half, -half],
+        [x, half, half],
+        [x, -half, half],
+    ];
+    let sides: Vec<SweepCurve> = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(&start, &end)| SweepCurve::Line { start, end })
+        .collect();
+    let sheet = planar_faces(&sides).unwrap();
+    let closest = sheet
+        .closest_to_curve(&sheet.own_order(), &[0], &[], &rim_curve)
+        .unwrap()
+        .unwrap();
+    (closest.distance, closest.from, closest.to)
+}
+
+/// #30901: a large circle and a large sheet are 1 mm apart, not the distance from the circle
+/// to the sheet's edge.
+#[test]
+fn closest_to_curve_of_a_large_circle_and_a_large_planar_sheet() {
+    for (r, half) in [
+        (10_000.0, 100.0),
+        (10_000.0, 16_010.0),
+        (10_000.0, 20_010.0),
+        (1_000.0, 20_010.0),
+        (100_000.0, 100.0),
+        (100_000.0, 200_010.0),
+    ] {
+        let (distance, from, to) = rim_to_sheet(r, half);
+        assert!(
+            near(distance, 1.0, 1e-9),
+            "r {r}, half {half}: distance {distance}, from {from:?}, to {to:?}"
+        );
+        assert!(
+            near(from[0], -r, 1e-9) && from[1].abs() < 1e-6,
+            "from {from:?}"
+        );
+        assert!(
+            near(to[0], -r - 1.0, 1e-9) && to[1].abs() < 1e-6,
+            "to {to:?}"
+        );
+    }
+}

@@ -3131,7 +3131,10 @@ pub fn load_guesses(
 
 /// Whether the surface point at `uv` and the curve point at `parameter` are a
 /// converged curve/surface extremum (`sm_PassSCConvergenceTest`): the displacement is
-/// (numerically) perpendicular to both surface tangents and the curve tangent.
+/// (numerically) perpendicular to both surface tangents and the curve tangent. A tangent
+/// also passes when the displacement's length along it is within the coordinates' own
+/// resolution (`EFF_ZERO` times the scale): the angle test alone fails a short
+/// displacement far from the origin, whose direction is no better known (#30901).
 ///
 /// # Errors
 ///
@@ -3167,6 +3170,7 @@ pub fn pass_sc_convergence_test<S: SurfaceEvaluate + ?Sized>(
 
     // curve surface displacement
     let mut diff = pnt - pv0;
+    let gap = diff;
     let scale = 1.0 + pnt.max_dimension();
 
     if du.dot(diff).abs() > EFF_ZERO * scale
@@ -3176,19 +3180,19 @@ pub fn pass_sc_convergence_test<S: SurfaceEvaluate + ?Sized>(
         diff = diff.unitize_or_z();
         if du.length_squared() > EFF_ZERO_SQ {
             du = du.unitize_or_z();
-            if du.dot(diff).abs() > EFF_ZERO {
+            if du.dot(diff).abs() > EFF_ZERO && du.dot(gap).abs() > EFF_ZERO * scale {
                 return Ok(false);
             }
         }
         if dv.length_squared() > EFF_ZERO_SQ {
             dv = dv.unitize_or_z();
-            if dv.dot(diff).abs() > EFF_ZERO {
+            if dv.dot(diff).abs() > EFF_ZERO && dv.dot(gap).abs() > EFF_ZERO * scale {
                 return Ok(false);
             }
         }
         if pv1.length_squared() > EFF_ZERO_SQ {
             pv1 = pv1.unitize_or_z();
-            if pv1.dot(diff).abs() > EFF_ZERO {
+            if pv1.dot(diff).abs() > EFF_ZERO && pv1.dot(gap).abs() > EFF_ZERO * scale {
                 return Ok(false);
             }
         }
