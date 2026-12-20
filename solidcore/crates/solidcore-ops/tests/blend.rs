@@ -31129,3 +31129,68 @@ fn a_cancel_during_the_chamfer_through_a_bore_stands() {
     assert_eq!(token.polls(), Some(m + 1), "polled after the cancel");
     assert_eq!(volume(&b), before, "cancelled, yet changed");
 }
+
+/// A plate 80 x 150 x 16 carrying a rib 6 thick and 74 long that leans 1 degree about x, as in
+/// #33988, the four edges of the rib's foot on the plate's top rounded at `r`. Returns the
+/// volume the rounds add.
+fn leaning_rib_foot_rounds(r: f64) -> f64 {
+    use solidcore_ops::boolean::{boolean, BooleanOp};
+    let lean = 1.0_f64;
+    let (s, c) = det::sin_cos(lean.to_radians());
+    let plate = make_box([-40.0, -40.0, 0.0], [80.0, 150.0, 16.0]).unwrap();
+    let rib = make_box([-3.0, c * 30.0 - s * 16.0, -5.0], [6.0, 74.0, 65.0]).unwrap();
+    rib.transform(&turn_about(0, lean)).unwrap();
+    let b = boolean(plate, rib, BooleanOp::Union).unwrap().unwrap();
+    let order = b.own_order();
+    let foot: Vec<usize> = (0..b.counts().unwrap()[1])
+        .filter(|&e| {
+            let q = b.edge_points(&order, e, 3).unwrap();
+            q.iter().all(|p| (p[2] - 16.0).abs() < 1e-6)
+                && q[1][0].abs() < 35.0
+                && q[1][1] > -35.0
+                && q[1][1] < 105.0
+        })
+        .collect();
+    assert_eq!(
+        foot.len(),
+        4,
+        "the rib's foot has four edges on the plate's top"
+    );
+    let before = b.volume(1e-10).unwrap();
+    blend(
+        &b,
+        Blend::Round,
+        &foot,
+        &vec![r; foot.len()],
+        &[],
+        Corners::Filled,
+    )
+    .unwrap_or_else(|e| panic!("r = {r}: {e}"));
+    b.check_solid().unwrap_or_else(|e| panic!("r = {r}: {e:?}"));
+    b.volume(1e-10).unwrap() - before
+}
+
+/// #33988: the rounds of a leaning rib's foot build at 0.4 and 0.5 as they do at 0.2 and 0.6.
+/// The rib's leaning end walls leave each side round a rail extension of `r (1 - cos 1 deg)`
+/// beyond the corner, 6.1e-5 at 0.4 and 7.6e-5 at 0.5: an open curve shorter than the vertex
+/// it starts on reaches, so it ended on that vertex, the sheet's face maker made a closed
+/// edge of it and the body was refused as not solid.
+///
+/// The closed form: a round of `r` in a square corner adds `(1 - pi/4) r^2` per length. The
+/// foot is 2 * 74 / cos 1 deg + 2 * 6 = 160.02 around. The end walls meet the plate at 89 and
+/// 91 degrees, whose sections `r^2 (cot(t/2) - (pi - t)/2)` are 0.2235 and 0.2060 `r^2` and
+/// average the square corner's 0.2146 to 1e-4, and the four corners add a quarter turn of the
+/// section each, about `0.3 r^3`, under 0.6 % of the whole up to `r` = 0.6. So the volume
+/// added lies between the straight rounds' and 1 % more.
+#[test]
+fn the_rounds_of_a_leaning_rib_s_foot_build_past_a_short_rail_extension() {
+    let around = 2.0 * 74.0 / det::sin_cos(1.0_f64.to_radians()).1 + 2.0 * 6.0;
+    for r in [0.2, 0.4, 0.5, 0.6] {
+        let straight = (1.0 - PI / 4.0) * r * r * around;
+        let added = leaning_rib_foot_rounds(r);
+        assert!(
+            added > straight && added < 1.01 * straight,
+            "r = {r}: added {added}, the straight rounds {straight}"
+        );
+    }
+}

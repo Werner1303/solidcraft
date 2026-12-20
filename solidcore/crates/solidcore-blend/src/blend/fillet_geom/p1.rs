@@ -2424,6 +2424,18 @@ impl FilletBrep {
             return Ok(());
         }
 
+        // Not upstream (#33988): a fillet edge shorter than twice the tolerance of the
+        // sheet's edges has no edge of its own in the sheet: the face maker left the sliver
+        // out and the stitch joined its two ends, as it does for a zero-length edge.
+        let len = curve_3d.approximate_length(k, &ivl, 5, false)?.0;
+        let mut tol: f64 = 0.0;
+        for &pe in edges {
+            tol = tol.max(fillet_brep.edge(pe)?.tolerance);
+        }
+        if len < 2.0 * tol {
+            return Ok(());
+        }
+
         Err(SolidError::blend(
             OP_FIND_EDGE,
             BlendFailure::FilletEdgeMatchesNoBrepEdge {

@@ -1825,6 +1825,18 @@ fn make_face_with_curves_transfer_impl(
             if me.found {
                 let end_vertex = *at(&vertices, me.index)?;
                 last_end = Some(end_vertex);
+                // Not upstream (#33988): an open curve that ends on its own start vertex and
+                // is shorter than that vertex's reach (its tolerance plus the zone) is a
+                // sliver inside the vertex, not a closed edge: it is left out like a
+                // zero-length curve.
+                if end_vertex == start_vertex {
+                    let reach = b.vertex(start_vertex)?.tolerance
+                        + if strict_vertex_tol { 0.0 } else { zone_tol };
+                    if approx_len < reach {
+                        degenerate += 1;
+                        continue;
+                    }
+                }
                 if found_start {
                     let query = CoincidentEdgeQuery {
                         start_vertex,
